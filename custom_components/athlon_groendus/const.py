@@ -7,6 +7,8 @@ CONF_UPDATE_INTERVAL = "update_interval_seconds"
 CONF_MAX_PAGES = "max_pages"
 CONF_PORTAL_URL = "portal_url"
 CONF_LABEL = "label"
+CONF_REFRESH_TOKEN = "refresh_token"
+CONF_CODE = "code"
 
 DEFAULT_UPDATE_INTERVAL_SECONDS = 300  # 5 minutes
 DEFAULT_MAX_PAGES = 5

@@ -6,10 +6,11 @@ import logging
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import AthlonGroendusClient
+from .api import AthlonGroendusClient, AthlonGroendusReauthRequired
 from .const import DEFAULT_MAX_PAGES, DEFAULT_UPDATE_INTERVAL_SECONDS, STORE_KEY_FMT, STORE_VERSION
 from .statistics import async_import_history
 
@@ -206,6 +207,10 @@ class AthlonGroendusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "total_energy_kwh": self._acc_state.total_energy_kwh,
                 "latest_sessions": latest_sessions[:10],
             }
+        except AthlonGroendusReauthRequired as err:
+            # Stops polling and asks the user to log in again (with an emailed
+            # code) instead of retrying a login that mails a code every time.
+            raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:  # noqa: BLE001
             raise UpdateFailed(str(err)) from err
 

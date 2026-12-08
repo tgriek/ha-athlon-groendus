@@ -1,0 +1,71 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Verbinden met Athlon Groendus",
+        "description": "Vul de inloggegevens in van het PowerD-laadportaal (voorheen Groendus, thuisladen.powerd.nl). Het portaal mailt je daarna een verificatiecode, die je in de volgende stap invult.\n\nPortal-URL: pas aan als het portaal naar een ander adres verhuist.\nLabel: de tenant waar je account bij hoort. Laat leeg om hem uit de portal-URL af te leiden (thuisladen.powerd.nl → powerd).\n\nHome Assistant bewaart je gegevens en het refresh token van het portaal, zodat het zonder nieuwe codes data blijft ophalen.",
+        "data": {
+          "email": "E-mail",
+          "password": "Wachtwoord",
+          "portal_url": "Portal-URL",
+          "label": "Label (optioneel)"
+        }
+      },
+      "mfa": {
+        "title": "Verificatiecode invullen",
+        "description": "Het portaal heeft een verificatiecode gemaild naar {email}. Vul die hier in.",
+        "data": {
+          "code": "Verificatiecode"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Opnieuw inloggen bij het PowerD-portaal",
+        "description": "De sessie van Home Assistant met het portaal voor {email} is verlopen. Klik op verzenden; het portaal mailt je dan een nieuwe verificatiecode. Laat het wachtwoord leeg om het opgeslagen wachtwoord te gebruiken.",
+        "data": {
+          "password": "Wachtwoord (optioneel)"
+        }
+      },
+      "select_chargepoint": {
+        "title": "Laadpaal kiezen",
+        "description": "Kies welke laadpaal je wilt volgen.",
+        "data": {
+          "chargepoint_id": "Laadpaal"
+        }
+      }
+    },
+    "error": {
+      "auth": "Inloggen mislukt. Controleer je e-mail en wachtwoord.",
+      "wrong_label": "Je account hoort niet bij dit label. Controleer de portal-URL en het label (bijvoorbeeld 'powerd' voor thuisladen.powerd.nl).",
+      "invalid_code": "Die code klopt niet. Kijk in de nieuwste mail en probeer het opnieuw.",
+      "no_chargepoints": "Geen laadpalen gevonden op dit account.",
+      "unknown": "Onverwachte fout. Bekijk de logs voor details."
+    },
+    "abort": {
+      "reauth_successful": "Opnieuw ingelogd. Home Assistant haalt vanaf nu data op zonder nieuwe codes.",
+      "code_expired": "De verificatiecode is verlopen of te vaak geprobeerd. Begin opnieuw om een nieuwe code te krijgen.",
+      "no_chargepoints": "Geen laadpalen gevonden op dit account.",
+      "already_configured": "Deze laadpaal is al ingesteld.",
+      "unknown": "Onverwachte fout. Bekijk de logs voor details."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Athlon Groendus-opties",
+        "description": "De portal-URL en het label worden bij opslaan gecontroleerd met de opgeslagen sessie.",
+        "data": {
+          "update_interval_seconds": "Update-interval (seconden)",
+          "max_pages": "Max. pagina's om op nieuwe sessies te controleren",
+          "portal_url": "Portal-URL",
+          "label": "Label (leeg = afleiden uit portal-URL)"
+        }
+      }
+    },
+    "error": {
+      "auth": "Inloggen mislukt met de opgeslagen gegevens.",
+      "reauth": "De opgeslagen sessie is verlopen. Log eerst opnieuw in (opnieuw authenticeren) met een nieuwe code.",
+      "wrong_label": "Je account hoort niet bij dit label. Controleer de portal-URL en het label (bijvoorbeeld 'powerd' voor thuisladen.powerd.nl).",
+      "unknown": "Onverwachte fout. Bekijk de logs voor details."
+    }
+  }
+}

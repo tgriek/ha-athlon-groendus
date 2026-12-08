@@ -6,13 +6,14 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.config_validation as cv
 
 from .const import (
     CONF_LABEL,
     CONF_PORTAL_URL,
+    CONF_REFRESH_TOKEN,
     DEFAULT_LABEL,
     DEFAULT_PORTAL_URL,
     DOMAIN,
@@ -76,12 +77,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Create coordinator and do the first refresh here. If the API is temporarily
     # unavailable we should raise ConfigEntryNotReady before forwarding platforms.
     session = async_get_clientsession(hass)
+
+    def _save_refresh_token(token: str) -> None:
+        # Cognito may rotate the refresh token; keep the newest one so a
+        # restart does not need a new emailed code.
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_REFRESH_TOKEN: token}
+        )
+
+    # Entries made before the emailed-code login have no refresh token: the
+    # client then raises AthlonGroendusReauthRequired and HA starts the reauth
+    # flow, rather than logging in with the password (which mails a code).
     client = AthlonGroendusClient(
         session,
         email=entry.data["email"],
         password=entry.data["password"],
         portal_url=_setting(entry, CONF_PORTAL_URL, DEFAULT_PORTAL_URL),
         label=_setting(entry, CONF_LABEL, DEFAULT_LABEL),
+        refresh_token=entry.data.get(CONF_REFRESH_TOKEN),
+        on_refresh_token=_save_refresh_token,
     )
 
     coordinator = AthlonGroendusCoordinator(
@@ -95,22 +109,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     try:
         await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryAuthFailed:
+        raise
     except Exception as err:  # noqa: BLE001
         raise ConfigEntryNotReady(str(err)) from err
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
     # Reload when the options (portal URL, label, interval) change so edits in
-    # the UI take effect without restarting Home Assistant.
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    # the UI take effect without restarting Home Assistant. The listener also
+    # fires when a rotated refresh token is saved to entry.data; that must not
+    # reload the entry.
+    options_at_setup = dict(entry.options)
+
+    async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+        if dict(entry.options) != options_at_setup:
+            await hass.config_entries.async_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload the config entry after its options were updated."""
-    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

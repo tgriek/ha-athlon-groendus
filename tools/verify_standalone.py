@@ -2,199 +2,133 @@
 """
 Standalone verifier for Athlon Groendus.
 
-Purpose:
-- Validate portal config discovery (<portal>/api/config)
-- Validate Cognito SRP authentication
-- Validate AppSync GraphQL queries (bootstrap + listTransactions)
-
-This script does NOT depend on Home Assistant and is useful for debugging.
+Runs the integration's own api.py (without Home Assistant) against the live
+portal: config discovery, the password + emailed-code login, the token refresh
+and the AppSync queries.
 
 Usage:
-  python tools/verify_standalone.py [portal_url] [label]
+  python tools/verify_standalone.py login   [portal_url] [label]
+      Password login. When the portal mails a code, type it at the prompt, or
+      write it to the file named by ATHLON_GROENDUS_CODE_FILE (polled for 5 min).
+      Saves the refresh token to .refresh_token (gitignored).
+  python tools/verify_standalone.py refresh [portal_url] [label]
+      Uses only the saved refresh token: must work without a new email.
 
-Env:
+Env (or .env):
   ATHLON_GROENDUS_EMAIL
   ATHLON_GROENDUS_PASSWORD
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
+from pathlib import Path
 import sys
-from typing import Any
+import time
+import types
 
 import aiohttp
-import boto3
-from botocore import UNSIGNED
-from botocore.config import Config as BotoConfig
 from dotenv import load_dotenv
-from warrant_lite import WarrantLite
 
-# The portal is white-label: the tenant "label" is validated by a Cognito
-# PreAuthentication Lambda. A wrong label fails with
-# "User is not part of the <label> label" even with correct credentials.
-DEFAULT_PORTAL_URL = "https://thuisladen.powerd.nl/"
-DEFAULT_LABEL = "powerd"
-CLIENT_GROUP = "Portal"
+ROOT = Path(__file__).resolve().parent.parent
+PKG_DIR = ROOT / "custom_components" / "athlon_groendus"
+TOKEN_FILE = ROOT / ".refresh_token"
 
-QUERY_BOOTSTRAP = """
-query bootstrap {
-  getDriver {
-    id
-    firstName
-    lastName
-    email
-    installationState
-    chargepoints { chargepointId isPublic }
-  }
-}
-"""
+# Load api.py and const.py as a package without running its __init__.py,
+# which imports Home Assistant.
+_pkg = types.ModuleType("athlon_groendus")
+_pkg.__path__ = [str(PKG_DIR)]
+sys.modules["athlon_groendus"] = _pkg
 
-QUERY_TRANSACTIONS = """
-query TransactionListPage($page: PageInput, $filter: FilterInput) {
-  listTransactions(page: $page, filter: $filter) {
-    totalCount
-    page { page size sort }
-    items {
-      id
-      chargepointId
-      startDateTime
-      endDateTime
-      totalEnergy
-      totalCost
-      status
-    }
-  }
-}
-"""
+from athlon_groendus import api  # noqa: E402
+from athlon_groendus.const import DEFAULT_LABEL, DEFAULT_PORTAL_URL  # noqa: E402
 
 
-async def fetch_portal_config(portal_url: str) -> dict[str, Any]:
-    """Fetch the AWS config the portal frontend boots with.
-
-    The portal's WAF answers 502 without a Referer header.
-    """
-    async with aiohttp.ClientSession() as s:
-        async with s.get(
-            f"{portal_url}api/config",
-            headers={"Accept": "application/json", "Referer": portal_url},
-            timeout=15,
-        ) as r:
-            r.raise_for_status()
-            return await r.json(content_type=None)
-
-
-def make_client_metadata(portal_url: str, label: str) -> dict[str, str]:
-    return {"client": CLIENT_GROUP, "label": label, "portalUrl": portal_url}
+def _read_code() -> str:
+    code_file = os.getenv("ATHLON_GROENDUS_CODE_FILE")
+    if not code_file:
+        return input("Code from the email: ")
+    path = Path(code_file)
+    print(f"Waiting for the code in {path} …", flush=True)
+    deadline = time.time() + 300
+    while time.time() < deadline:
+        if path.exists() and path.read_text().strip():
+            code = path.read_text().strip()
+            path.unlink()
+            return code
+        time.sleep(1)
+    raise SystemExit("No code within 5 minutes")
 
 
-def get_id_token(email: str, password: str, cfg: dict[str, Any], metadata: dict[str, str]) -> str:
-    class _WarrantLiteWithClientMetadata(WarrantLite):
-        def authenticate_user(self, client: Any = None) -> Any:  # type: ignore[override]
-            boto_client = self.client or client
-            auth_params = self.get_auth_params()
-            # Mirror the portal's Amplify "CUSTOM_WITH_SRP" flow; the app client
-            # no longer allows plain USER_SRP_AUTH.
-            auth_params["CHALLENGE_NAME"] = "SRP_A"
-            response = boto_client.initiate_auth(
-                AuthFlow="CUSTOM_AUTH",
-                AuthParameters=auth_params,
-                ClientId=self.client_id,
-                ClientMetadata=metadata,
-            )
-            if response["ChallengeName"] != self.PASSWORD_VERIFIER_CHALLENGE:
-                raise RuntimeError(f"Unsupported challenge: {response.get('ChallengeName')}")
-
-            params = response["ChallengeParameters"]
-            challenge_response = self.process_challenge(params)
-            challenge_response["USERNAME"] = params.get("USERNAME", self.username)
-            tokens = boto_client.respond_to_auth_challenge(
-                ClientId=self.client_id,
-                ChallengeName=self.PASSWORD_VERIFIER_CHALLENGE,
-                ChallengeResponses=challenge_response,
-                ClientMetadata=metadata,
-                **({"Session": response["Session"]} if response.get("Session") else {}),
-            )
-            if tokens.get("ChallengeName"):
-                raise RuntimeError(f"Unsupported follow-up challenge: {tokens['ChallengeName']}")
-            return tokens
-
-    client = boto3.client(
-        "cognito-idp",
-        region_name=cfg["region"],
-        config=BotoConfig(signature_version=UNSIGNED),
-    )
-    wl = _WarrantLiteWithClientMetadata(
-        username=email,
-        password=password,
-        pool_id=cfg["cognito"]["userPoolId"],
-        client_id=cfg["cognito"]["clientId"],
-        client=client,
-    )
-    tokens = wl.authenticate_user()
-    return tokens["AuthenticationResult"]["IdToken"]
-
-
-async def gql(url: str, id_token: str, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
-    headers = {"Authorization": id_token, "Content-Type": "application/json"}
-    payload: dict[str, Any] = {"query": query}
-    if variables is not None:
-        payload["variables"] = variables
-    async with aiohttp.ClientSession() as s:
-        async with s.post(url, json=payload, headers=headers, timeout=30) as r:
-            return await r.json()
+def _save_token(token: str) -> None:
+    TOKEN_FILE.write_text(token)
+    TOKEN_FILE.chmod(0o600)
 
 
 async def main() -> None:
-    load_dotenv()
+    load_dotenv(ROOT / ".env")
+    mode = sys.argv[1] if len(sys.argv) > 1 else "login"
+    portal_url = (sys.argv[2] if len(sys.argv) > 2 else DEFAULT_PORTAL_URL).rstrip("/") + "/"
+    label = sys.argv[3] if len(sys.argv) > 3 else DEFAULT_LABEL
     email = os.getenv("ATHLON_GROENDUS_EMAIL") or ""
     password = os.getenv("ATHLON_GROENDUS_PASSWORD") or ""
-    if not email or not password:
-        raise SystemExit("Missing ATHLON_GROENDUS_EMAIL / ATHLON_GROENDUS_PASSWORD in environment/.env")
 
-    portal_url = (sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORTAL_URL).rstrip("/") + "/"
-    label = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_LABEL
+    rotations: list[str] = []
 
-    print(f"Portal: {portal_url} (label={label})")
-    print("Fetching portal config…")
-    cfg = await fetch_portal_config(portal_url)
-    graphql_url = cfg["appSync"]["url"]
-    print(f"  userPoolId: {cfg['cognito']['userPoolId']}")
-    print(f"  clientId:   {cfg['cognito']['clientId']}")
-    print(f"  appSync:    {graphql_url}")
+    def on_refresh_token(token: str) -> None:
+        rotations.append(token)
+        _save_token(token)
 
-    print("Authenticating with Cognito…")
-    id_token = get_id_token(email, password, cfg, make_client_metadata(portal_url, label))
-    print("Auth OK.")
+    async with aiohttp.ClientSession() as session:
+        stored = TOKEN_FILE.read_text().strip() if TOKEN_FILE.exists() else None
+        client = api.AthlonGroendusClient(
+            session,
+            email=email,
+            password=password,
+            portal_url=portal_url,
+            label=label,
+            refresh_token=stored if mode == "refresh" else None,
+            on_refresh_token=on_refresh_token,
+        )
+        cfg = await client.async_get_config()
+        print(f"Portal: {portal_url} (label={label}) pool={cfg.user_pool_id}")
 
-    print("Fetching driver/chargepoints (bootstrap)…")
-    boot = await gql(graphql_url, id_token, QUERY_BOOTSTRAP)
-    if "errors" in boot:
-        raise SystemExit(f"Bootstrap failed: {boot['errors']}")
-    driver = (boot.get("data") or {}).get("getDriver") or {}
-    cps = driver.get("chargepoints") or []
-    print(f"Driver: {driver.get('firstName')} {driver.get('lastName')} ({driver.get('email')})")
-    print(f"Chargepoints: {len(cps)}")
-    for cp in cps[:5]:
-        print(f" - {cp.get('chargepointId')} (public={cp.get('isPublic')})")
+        if mode == "login":
+            if not email or not password:
+                raise SystemExit("Missing ATHLON_GROENDUS_EMAIL / ATHLON_GROENDUS_PASSWORD")
+            try:
+                await client.async_login()
+                print("Signed in without a code.")
+            except api.AthlonGroendusMfaRequired:
+                print("Portal mailed a code.")
+                while True:
+                    try:
+                        await client.async_submit_mfa_code(_read_code())
+                        break
+                    except api.AthlonGroendusInvalidCode:
+                        print("Wrong code, try again.")
+            print(f"Got refresh token: {bool(client.refresh_token)}")
 
-    print("Fetching transactions (no sort)…")
-    txs = await gql(
-        graphql_url, id_token, QUERY_TRANSACTIONS, variables={"page": {"page": 1, "size": 10}, "filter": None}
-    )
-    if "errors" in txs:
-        raise SystemExit(f"Transactions failed: {txs['errors']}")
-    lt = (txs.get("data") or {}).get("listTransactions") or {}
-    items = lt.get("items") or []
-    print(f"Transactions returned: {len(items)} (totalCount={lt.get('totalCount')})")
-    if items:
-        print(f"Newest start: {items[0].get('startDateTime')} (id={items[0].get('id')})")
-        print(f"Oldest start: {items[-1].get('startDateTime')} (id={items[-1].get('id')})")
+            print("Refreshing once to check that it needs no code …")
+            before = client.refresh_token
+            await client.async_refresh()
+            rotated = client.refresh_token != before
+            print(f"Refresh OK (refresh token rotated: {rotated})")
+        elif mode == "refresh":
+            await client.async_refresh()
+            print(f"Refresh OK (refresh token rotated: {bool(rotations)})")
+        else:
+            raise SystemExit(f"Unknown mode {mode}")
 
-    print("OK.")
+        driver = await client.get_driver_and_chargepoints()
+        cps = driver.get("chargepoints") or []
+        print(f"Driver ok, chargepoints: {[cp.get('chargepointId') for cp in cps]}")
+        txs = await client.list_transactions(page=1, size=5)
+        items = txs.get("items") or []
+        print(f"Transactions: totalCount={txs.get('totalCount')}, newest={items[0].get('startDateTime') if items else None}")
+        print("OK.")
 
 
 if __name__ == "__main__":
-    import asyncio
-
     asyncio.run(main())

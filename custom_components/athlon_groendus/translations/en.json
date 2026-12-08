@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect to Athlon Groendus",
-        "description": "Enter the login details you use on the PowerD (formerly Groendus) charging portal (thuisladen.powerd.nl).\n\nPortal URL: change this if your portal moves to another address.\nLabel: the tenant your account belongs to. Leave empty to derive it from the portal URL (thuisladen.powerd.nl → powerd).\n\nNote: Home Assistant will store these credentials in the config entry so it can refresh data.",
+        "description": "Enter the login details you use on the PowerD (formerly Groendus) charging portal (thuisladen.powerd.nl). The portal then emails you a verification code, which you enter in the next step.\n\nPortal URL: change this if your portal moves to another address.\nLabel: the tenant your account belongs to. Leave empty to derive it from the portal URL (thuisladen.powerd.nl → powerd).\n\nHome Assistant stores your credentials and the portal's refresh token so it can keep fetching data without new codes.",
         "data": {
           "email": "Email",
           "password": "Password",
@@ -17,12 +17,34 @@
         "data": {
           "chargepoint_id": "Chargepoint"
         }
+      },
+      "mfa": {
+        "title": "Enter the verification code",
+        "description": "The portal emailed a verification code to {email}. Enter it here.",
+        "data": {
+          "code": "Verification code"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in to the PowerD portal again",
+        "description": "Home Assistant's session with the portal for {email} has ended. Submit to have the portal email you a new verification code. Leave the password empty to use the stored one.",
+        "data": {
+          "password": "Password (optional)"
+        }
       }
     },
     "error": {
       "auth": "Authentication failed. Check your email/password.",
       "wrong_label": "Your account is not part of this label. Check the portal URL and label (for example 'powerd' for thuisladen.powerd.nl).",
       "no_chargepoints": "No chargepoints found on this account.",
+      "unknown": "Unexpected error. Check the logs for details.",
+      "invalid_code": "That code is not correct. Check the newest email and try again."
+    },
+    "abort": {
+      "reauth_successful": "Logged in again. Home Assistant fetches data without new codes from now on.",
+      "code_expired": "The verification code expired or was tried too often. Start again to receive a new code.",
+      "no_chargepoints": "No chargepoints found on this account.",
+      "already_configured": "This chargepoint is already configured.",
       "unknown": "Unexpected error. Check the logs for details."
     }
   },
@@ -30,7 +52,7 @@
     "step": {
       "init": {
         "title": "Athlon Groendus options",
-        "description": "The portal URL and label are validated against your stored credentials when you save.",
+        "description": "The portal URL and label are checked with the stored session when you save.",
         "data": {
           "update_interval_seconds": "Update interval (seconds)",
           "max_pages": "Max pages to scan for new sessions",
@@ -42,7 +64,8 @@
     "error": {
       "auth": "Authentication failed with the stored credentials.",
       "wrong_label": "Your account is not part of this label. Check the portal URL and label (for example 'powerd' for thuisladen.powerd.nl).",
-      "unknown": "Unexpected error. Check the logs for details."
+      "unknown": "Unexpected error. Check the logs for details.",
+      "reauth": "The stored session has expired. Use 'Reconfigure' / re-authenticate to log in with a new code first."
     }
   }
 }
